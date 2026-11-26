@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pbi-embed",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+
+  // public/ is served as static assets; unmatched paths fall through to the Worker
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+
+  // 30 token requests per IP per minute (the page itself needs ~1 per hour)
+  "ratelimits": [
+    {
+      "name": "LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 30, "period": 60 }
+    }
+  ],
+
+  // TENANT_ID, CLIENT_ID, CLIENT_SECRET, WORKSPACE_ID, REPORT_ID:
+  // local dev reads them from .env; production stores them as secrets (see README).
+  "observability": { "enabled": true }
+}
