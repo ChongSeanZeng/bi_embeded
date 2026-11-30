@@ -3,16 +3,18 @@
 // that don't match a file (e.g. /api/embed-token) reach fetch() below.
 
 const PBI = 'https://api.powerbi.com/v1.0/myorg';
-const REFRESH_MARGIN_MS = 10 * 60 * 1000; // regenerate the embed token when < 10 min remain
+const REFRESH_MARGIN_MS = 15 * 60 * 1000; // refresh in the background when < 15 min remain
+const MIN_VALID_MS = 7 * 60 * 1000; // never hand out a token with < 7 min left (client refreshes at 5 min)
 const CACHE_KEY = 'https://embed-token.internal/v1'; // never a real URL; only used as a Cache API key
 
 // Per-isolate memory caches. Isolates are short-lived and not shared between
 // data centres, so the Cache API below backs this up within a data centre.
 let aad = null; // { token, exp }
 let cached = null; // embed info
+let reportMeta = null; // { id, embedUrl, datasetId }; doesn't change, so fetched once per isolate
+let refreshing = false; // a background refresh is already running in this isolate
 
-const fresh = (info) =>
-  info && new Date(info.expiration).getTime() - Date.now() > REFRESH_MARGIN_MS;
+const remaining = (info) => (info ? new Date(info.expiration).getTime() - Date.now() : -Infinity);
 
 // Client-credentials flow against Entra ID (replaces @azure/msal-node)
 async function getAadToken(env) {
@@ -47,7 +49,7 @@ async function pbi(env, method, path, body) {
 
 async function buildEmbedInfo(env) {
   const base = `/groups/${env.WORKSPACE_ID}/reports/${env.REPORT_ID}`;
-  const report = await pbi(env, 'GET', base);
+  const report = (reportMeta ??= await pbi(env, 'GET', base));
   const token = await pbi(env, 'POST', `${base}/GenerateToken`, {
     accessLevel: 'View',
     datasetId: report.datasetId, // lets the token cover the dataset too
@@ -60,30 +62,40 @@ async function buildEmbedInfo(env) {
   };
 }
 
+async function refresh(env) {
+  const info = await buildEmbedInfo(env);
+  cached = info;
+  const ttl = Math.floor((remaining(info) - MIN_VALID_MS) / 1000);
+  if (ttl > 0) {
+    await caches.default.put(
+      CACHE_KEY,
+      new Response(JSON.stringify(info), {
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${ttl}` },
+      }),
+    );
+  }
+  return info;
+}
+
 // One embed token is shared by all visitors (same identity, no RLS).
 // Lookup order: isolate memory -> data-centre Cache API -> Power BI.
 // The Cache API is a no-op on *.workers.dev and works on a custom domain.
+// Stale-while-revalidate: a token that is still usable is returned at once and
+// replaced in the background, so visitors only wait for Power BI on a cold start.
 async function getEmbedInfo(env, ctx) {
-  if (fresh(cached)) return cached;
-
-  const cache = caches.default;
-  const hit = await cache.match(CACHE_KEY);
-  if (hit) {
-    const info = await hit.json();
-    if (fresh(info)) return (cached = info);
+  let info = cached;
+  if (remaining(info) <= MIN_VALID_MS) {
+    const hit = await caches.default.match(CACHE_KEY);
+    info = hit ? await hit.json() : null;
+    if (remaining(info) <= MIN_VALID_MS) return refresh(env); // nothing usable: must wait
+    cached = info;
   }
-
-  const info = await buildEmbedInfo(env);
-  cached = info;
-  const ttl = Math.floor((new Date(info.expiration).getTime() - Date.now() - REFRESH_MARGIN_MS) / 1000);
-  if (ttl > 0) {
+  if (remaining(info) < REFRESH_MARGIN_MS && !refreshing) {
+    refreshing = true;
     ctx.waitUntil(
-      cache.put(
-        CACHE_KEY,
-        new Response(JSON.stringify(info), {
-          headers: { 'Content-Type': 'application/json', 'Cache-Control': `max-age=${ttl}` },
-        }),
-      ),
+      refresh(env)
+        .catch((e) => console.error('background refresh failed', e))
+        .finally(() => (refreshing = false)),
     );
   }
   return info;

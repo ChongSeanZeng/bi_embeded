@@ -10,7 +10,8 @@ async function fetchEmbedInfo() {
 async function init() {
   // Start the token request and boot the Power BI iframe (download its JS/CSS)
   // at the same time, instead of one after the other.
-  const infoPromise = fetchEmbedInfo();
+  // The first request was already started in index.html; fall back if it failed.
+  const infoPromise = (window.embedInfoPromise || Promise.reject()).catch(fetchEmbedInfo);
   powerbi.bootstrap(container, { type: 'report', hostname: 'https://app.powerbi.com' });
 
   const info = await infoPromise;

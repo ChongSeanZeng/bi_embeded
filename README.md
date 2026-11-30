@@ -83,7 +83,7 @@ Secrets are kept across deploys. View live logs with `bun x wrangler tail`, or i
 
 ## Token caching
 
-One embed token is shared by all visitors and regenerated when less than 10 minutes remain. It is cached at two levels:
+One embed token is shared by all visitors. When less than 15 minutes remain, the cached token is still returned and a new one is generated in the background (stale-while-revalidate), so visitors only wait for Power BI on a cold cache. A token with less than 7 minutes left is never handed out. The report metadata (`embedUrl`, `datasetId`) is fetched once per isolate. The token is cached at two levels:
 
 1. **Isolate memory**: fastest, but each Worker isolate is short-lived and has its own copy.
 2. **Cache API** (per Cloudflare data centre): shared by isolates in the same location. This layer only works on a custom domain; on `*.workers.dev` it is a no-op and only the memory cache applies.
